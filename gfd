@@ -1,0 +1,414 @@
+local PC = getgenv().PC
+assert(PC ~= nil, "Nexus PC not found - load Part 1 first")
+
+local Players = PC.Players
+local LP = PC.LP
+local UIS = PC.UIS
+local RunService = PC.RS
+local T = PC.T
+local cfg = PC.cfg
+
+local ENABLED_KEY = "knifeVoidspam"
+local RIGHT_CLICK_TRIGGER = false
+local VOID_WINDOW = 0.6
+local TELEPORT_SETTLE = 0.15
+local BACK_OFFSET = 2.0
+local HEIGHT_OFFSET = 0.0
+
+if cfg[ENABLED_KEY] == nil then
+    cfg[ENABLED_KEY] = false
+end
+
+local RagebotKnifeVoidspam = {}
+RagebotKnifeVoidspam.__index = RagebotKnifeVoidspam
+
+RagebotKnifeVoidspam.new = function()
+    return setmetatable({
+        _voidUntil = 0,
+        _voidActive = false,
+        _pendingTeleport = nil,
+        _cachedTarget = nil,
+        _target = nil,
+        _pinned = false,
+        _attackCooldown = -1,
+        _prevVoidEnabled = false,
+        _enabled = cfg[ENABLED_KEY] == true,
+        _state = "idle",
+    }, RagebotKnifeVoidspam)
+end
+
+function RagebotKnifeVoidspam:_FireVoidButton()
+    local ok = pcall(function()
+        local conns = getconnections(PC.btnVoid.MouseButton1Click)
+        for _, c in ipairs(conns) do
+            if c.Function and c.Enabled then
+                c.Function()
+                return true
+            end
+        end
+        return false
+    end)
+    return ok
+end
+
+function RagebotKnifeVoidspam:_StartVoid()
+    self._voidActive = false
+    self._voidUntil = 0
+    self._pinned = false
+    self._target = nil
+    self._pendingTeleport = nil
+
+    self._voidUntil = os.clock() + VOID_WINDOW
+    self._voidActive = true
+    self._state = "voidspamming"
+    self._cachedTarget = self:_GetClosestEnemy()
+
+    self._prevVoidEnabled = cfg.voidEnabled == true
+
+    if not self:_FireVoidButton() then
+        cfg.voidEnabled = not self._prevVoidEnabled
+    end
+end
+
+function RagebotKnifeVoidspam:_StopVoid()
+    self._voidActive = false
+    self._voidUntil = 0
+
+    if cfg.voidEnabled ~= self._prevVoidEnabled then
+        if not self:_FireVoidButton() then
+            cfg.voidEnabled = self._prevVoidEnabled
+        end
+    end
+
+    self._prevVoidEnabled = false
+
+    if self._state == "voidspamming" then
+        self._state = "idle"
+    end
+end
+
+function RagebotKnifeVoidspam:_IsVoiding()
+    return self._voidActive and os.clock() < self._voidUntil
+end
+
+function RagebotKnifeVoidspam:SetEnabled(enabled)
+    self._enabled = enabled == true
+    if not self._enabled then
+        self:_StopVoid()
+        self._pendingTeleport = nil
+        self._cachedTarget = nil
+        self._target = nil
+        self._pinned = false
+        self._state = "idle"
+    end
+end
+
+function RagebotKnifeVoidspam:_GetEquippedMelee()
+    local char = LP.Character
+    if char == nil then
+        return nil
+    end
+    local tool = char:FindFirstChildOfClass("Tool")
+    if tool == nil then
+        return nil
+    end
+    local lower = tool.Name:lower()
+    for _, kw in ipairs(PC.meleeKeywords) do
+        if lower:find(kw, 1, true) then
+            return tool
+        end
+    end
+    return nil
+end
+
+function RagebotKnifeVoidspam:_GetClosestEnemy()
+    local root = PC.getRoot and PC.getRoot()
+    if root == nil then
+        return nil
+    end
+    local myPos = root.Position
+    local best, bestDist = nil, math.huge
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= LP then
+            local c = p.Character
+            if c then
+                local h = c:FindFirstChild("Head")
+                if h then
+                    local d = (h.Position - myPos).Magnitude
+                    if d < bestDist then
+                        bestDist = d
+                        best = p
+                    end
+                end
+            end
+        end
+    end
+    return best
+end
+
+function RagebotKnifeVoidspam:_UpdateHold()
+    local target = self._target
+    if target == nil or target.Parent == nil then
+        self._pinned = false
+        self._target = nil
+        return
+    end
+
+    local tc = target.Character
+    local root = PC.getRoot and PC.getRoot()
+    if tc == nil or root == nil then
+        self._pinned = false
+        self._target = nil
+        return
+    end
+
+    local rootPart = tc:FindFirstChild("HumanoidRootPart") or tc:FindFirstChild("Head")
+    if rootPart == nil then
+        self._pinned = false
+        self._target = nil
+        return
+    end
+
+    local targetCFrame = rootPart.CFrame
+    local behindPosition = targetCFrame.Position - targetCFrame.LookVector * BACK_OFFSET + Vector3.new(0, HEIGHT_OFFSET, 0)
+    root.CFrame = CFrame.lookAt(behindPosition, targetCFrame.Position)
+    root.AssemblyLinearVelocity = Vector3.zero
+    root.AssemblyAngularVelocity = Vector3.zero
+end
+
+function RagebotKnifeVoidspam:_ExecuteTeleport()
+    local target = self._cachedTarget
+    if target == nil or target.Parent == nil then
+        target = self:_GetClosestEnemy()
+    end
+    if target == nil then
+        self._state = "idle"
+        return
+    end
+
+    local tc = target.Character
+    local root = PC.getRoot and PC.getRoot()
+    if tc == nil or root == nil then
+        self._state = "idle"
+        return
+    end
+
+    self._target = target
+    self._pinned = true
+    self._state = "attacking"
+
+    local rootPart = tc:FindFirstChild("HumanoidRootPart") or tc:FindFirstChild("Head")
+    if rootPart then
+        local targetCFrame = rootPart.CFrame
+        local behindPosition = targetCFrame.Position - targetCFrame.LookVector * BACK_OFFSET + Vector3.new(0, HEIGHT_OFFSET, 0)
+        root.CFrame = CFrame.lookAt(behindPosition, targetCFrame.Position)
+        root.AssemblyLinearVelocity = Vector3.zero
+        root.AssemblyAngularVelocity = Vector3.zero
+    end
+
+    local melee = self:_GetEquippedMelee()
+    if melee ~= nil then
+        pcall(function()
+            if melee.Activated then
+                melee:Activate()
+            end
+        end)
+
+        local remote = nil
+        pcall(function()
+            remote = melee:FindFirstChildOfClass("RemoteEvent")
+            if remote == nil then
+                remote = melee:FindFirstChildOfClass("RemoteFunction")
+            end
+        end)
+
+        if remote ~= nil then
+            pcall(function()
+                if remote.FireServer then
+                    remote:FireServer()
+                end
+            end)
+        end
+    end
+
+    self._attackCooldown = os.clock() + 1.25
+    self._cachedTarget = nil
+end
+
+function RagebotKnifeVoidspam:Plan(dt)
+    if not self._enabled then
+        self:_StopVoid()
+        self._pendingTeleport = nil
+        self._pinned = false
+        self._target = nil
+        RIGHT_CLICK_TRIGGER = false
+        return
+    end
+
+    if RIGHT_CLICK_TRIGGER then
+        RIGHT_CLICK_TRIGGER = false
+        self:_StartVoid()
+        return
+    end
+
+    if self:_IsVoiding() then
+        return
+    end
+
+    if self._voidActive then
+        self:_StopVoid()
+        self._pendingTeleport = os.clock() + TELEPORT_SETTLE
+        return
+    end
+
+    if self._pendingTeleport then
+        if os.clock() < self._pendingTeleport then
+            return
+        end
+        self._pendingTeleport = nil
+        self:_ExecuteTeleport()
+        return
+    end
+
+    if self._pinned then
+        self:_UpdateHold()
+        if self._attackCooldown ~= -1 and os.clock() >= self._attackCooldown then
+            self._attackCooldown = -1
+            local melee = self:_GetEquippedMelee()
+            if melee ~= nil then
+                pcall(function()
+                    if melee.Activated then
+                        melee:Activate()
+                    end
+                end)
+                local remote = nil
+                pcall(function()
+                    remote = melee:FindFirstChildOfClass("RemoteEvent")
+                    if remote == nil then
+                        remote = melee:FindFirstChildOfClass("RemoteFunction")
+                    end
+                end)
+                if remote ~= nil then
+                    pcall(function()
+                        if remote.FireServer then
+                            remote:FireServer()
+                        end
+                    end)
+                end
+                self._attackCooldown = os.clock() + 1.25
+            end
+        end
+        return
+    end
+end
+
+function RagebotKnifeVoidspam:ResetState()
+    self._voidActive = false
+    self._voidUntil = 0
+    self._pendingTeleport = nil
+    self._cachedTarget = nil
+    self._target = nil
+    self._pinned = false
+    self._attackCooldown = -1
+    self._state = "idle"
+    self._prevVoidEnabled = false
+end
+
+local ragebot = RagebotKnifeVoidspam.new()
+
+UIS.InputBegan:Connect(function(input, processed)
+    if processed then
+        return
+    end
+    if input.UserInputType == Enum.UserInputType.MouseButton2 then
+        RIGHT_CLICK_TRIGGER = true
+    end
+end)
+
+RunService.Heartbeat:Connect(function(dt)
+    ragebot:Plan(dt)
+end)
+
+do
+    local y = 900
+
+    local head = Instance.new("Frame")
+    head.Parent = PC.combatScroll
+    head.Size = UDim2.new(1, -8, 0, 22)
+    head.Position = UDim2.new(0, 4, 0, y)
+    head.BackgroundColor3 = T.panel
+    head.BorderSizePixel = 0
+    head.ZIndex = 102
+    Instance.new("UICorner", head).CornerRadius = UDim.new(0, 3)
+    local hs = Instance.new("UIStroke", head)
+    hs.Color = T.border
+    hs.Thickness = 1
+
+    local ht = Instance.new("TextLabel")
+    ht.Parent = head
+    ht.Size = UDim2.new(1, -16, 1, 0)
+    ht.Position = UDim2.new(0, 8, 0, 0)
+    ht.BackgroundTransparency = 1
+    ht.Text = "KNIFE VOIDSPAM"
+    ht.TextColor3 = T.dim
+    ht.TextSize = 10
+    ht.Font = Enum.Font.GothamBold
+    ht.TextXAlignment = Enum.TextXAlignment.Left
+    ht.ZIndex = 103
+
+    local toggle = PC.mkBtn(PC.combatScroll, y + 28, 1, 0, "KNIFE VOIDSPAM: OFF", false)
+
+    toggle.MouseButton1Click:Connect(function()
+        local new = not ragebot._enabled
+        ragebot:SetEnabled(new)
+        cfg[ENABLED_KEY] = new
+        toggle.Text = "KNIFE VOIDSPAM: " .. (new and "ON" or "OFF")
+        toggle.BackgroundColor3 = new and T.accent or T.panel2
+        toggle.TextColor3 = new and T.bg or T.text
+    end)
+
+    toggle.Text = "KNIFE VOIDSPAM: " .. (ragebot._enabled and "ON" or "OFF")
+    toggle.BackgroundColor3 = ragebot._enabled and T.accent or T.panel2
+    toggle.TextColor3 = ragebot._enabled and T.bg or T.text
+
+    local status = Instance.new("TextLabel")
+    status.Parent = PC.combatScroll
+    status.Size = UDim2.new(1, -8, 0, 20)
+    status.Position = UDim2.new(0, 4, 0, y + 58)
+    status.BackgroundColor3 = T.panel
+    status.BorderSizePixel = 0
+    status.Text = "idle"
+    status.TextColor3 = T.faint
+    status.TextSize = 10
+    status.Font = Enum.Font.Gotham
+    status.ZIndex = 102
+    Instance.new("UICorner", status).CornerRadius = UDim.new(0, 3)
+    local ss = Instance.new("UIStroke", status)
+    ss.Color = T.border
+    ss.Thickness = 1
+
+    task.spawn(function()
+        while true do
+            task.wait(0.1)
+            if status.Parent == nil then
+                break
+            end
+            if ragebot._state == "voidspamming" then
+                status.Text = "voidspamming..."
+                status.TextColor3 = Color3.fromRGB(255, 180, 60)
+            elseif ragebot._pinned then
+                status.Text = "pinned"
+                status.TextColor3 = Color3.fromRGB(255, 80, 80)
+            else
+                status.Text = ragebot._enabled and "ready" or "disabled"
+                status.TextColor3 = ragebot._enabled and Color3.fromRGB(80, 255, 130) or T.faint
+            end
+        end
+    end)
+end
+
+PC.ragebot = ragebot
+PC.knifeVoidspam = ragebot
+getgenv().NexusKnifeVoidspam = ragebot
+
+return ragebot
